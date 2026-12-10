@@ -1,0 +1,5 @@
+target/
+minepro-data/
+**/*.rs.bk
+*.exe
+*.pdb
