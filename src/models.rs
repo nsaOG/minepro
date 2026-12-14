@@ -52,9 +52,43 @@ pub struct Instance {
 
 impl Instance {
     pub fn new(name: String, mc_version: String, loader: ModLoader, max_memory_mb: u32) -> Self {
+        let base_name = if name.trim().is_empty() {
+            mc_version.clone()
+        } else {
+            name.trim().to_string()
+        };
+        let sanitize = |s: &str| -> String {
+            let cleaned: String = s
+                .chars()
+                .map(|c| match c {
+                    '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+                    _ => c,
+                })
+                .collect();
+            let t = cleaned.trim().trim_end_matches('.');
+            if t.is_empty() {
+                "instance".to_string()
+            } else {
+                t.to_string()
+            }
+        };
+        let instances_root = if let Some(dirs) = directories::ProjectDirs::from("com", "minepro", "MinePro") {
+            dirs.data_dir().join("instances")
+        } else {
+            std::path::PathBuf::from("minepro-data").join("instances")
+        };
+        let base_id = sanitize(&base_name);
+        let mut final_id = base_id.clone();
+        let mut final_name = base_name.clone();
+        let mut n = 1usize;
+        while instances_root.join(&final_id).exists() {
+            final_id = format!("{base_id} ({n})");
+            final_name = format!("{base_name} ({n})");
+            n += 1;
+        }
         Self {
-            id: uuid::Uuid::new_v4().to_string(),
-            name,
+            id: final_id,
+            name: final_name,
             mc_version,
             loader,
             loader_version: String::new(),

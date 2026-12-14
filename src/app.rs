@@ -31,6 +31,7 @@ enum NavTab {
     Discover,
     Accounts,
     Console,
+    Toolbox,
     Settings,
 }
 
@@ -168,6 +169,8 @@ pub struct MineProApp {
     // Official MinePro modpack on Home screen
     official_pack_versions: Option<Result<Vec<ModrinthVersion>, String>>,
     official_pack_selected_idx: usize,
+    home_mode_official: bool,
+    curtain_open_time: Option<f64>,
 
     // Startup verification
     startup_ready: bool,
@@ -292,7 +295,7 @@ fn styled_text_input(
 ) -> egui::Response {
     let mut inner_resp = None;
     egui::Frame::none()
-        .fill(Color32::from_rgb(0x0c, 0x0f, 0x15))
+        .fill(ui.ctx().style().visuals.widgets.inactive.bg_fill)
         .rounding(Rounding::same(8.0))
         .stroke(ui.ctx().style().visuals.window_stroke)
         .inner_margin(egui::Margin::symmetric(10.0, 6.0))
@@ -310,11 +313,12 @@ fn styled_text_input(
 
 fn render_memory_selector(ui: &mut egui::Ui, id_salt: &str, memory_mb: &mut u32) -> bool {
     let mut changed = false;
+    let accent = ui.ctx().style().visuals.hyperlink_color;
     let gb = *memory_mb as f32 / 1024.0;
     ui.horizontal(|ui| {
         ui.label(RichText::new("Memory Allocation").size(13.0).strong());
         ui.add_space(6.0);
-        pill_badge(ui, &format!("{memory_mb} MB ({gb:.1} GB)"), EMERALD);
+        pill_badge(ui, &format!("{memory_mb} MB ({gb:.1} GB)"), accent);
     });
     ui.add_space(4.0);
     ui.horizontal(|ui| {
@@ -324,9 +328,9 @@ fn render_memory_selector(ui: &mut egui::Ui, id_salt: &str, memory_mb: &mut u32)
             let selected = *memory_mb == mb;
             let (fill, txt, stroke) = if selected {
                 (
-                    Color32::from_rgba_unmultiplied(0xcb, 0xd5, 0xe1, 42),
-                    EMERALD,
-                    Stroke::new(1.0_f32, EMERALD),
+                    Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 36),
+                    accent,
+                    Stroke::new(1.0_f32, accent),
                 )
             } else {
                 (CARD_BG, TEXT_MUTED, ui.ctx().style().visuals.window_stroke)
@@ -443,6 +447,7 @@ impl MineProApp {
         modrinth::fetch_project_versions("minepro".to_string(), tx.clone());
         Self::start_startup_verification(tx.clone(), storage.root_dir.clone());
 
+        let running_pids = Self::load_live_running_pids(&storage.root_dir);
         Self {
             storage,
             config,
@@ -461,7 +466,7 @@ impl MineProApp {
             search_query: String::new(),
             loader_filter: None,
             selected_instance_id: first_inst_id.clone(),
-            running_pids: HashMap::new(),
+            running_pids,
             active_download: None,
             mods_count_cache,
             status_banner: Some("Fetching Mojang version list...".to_string()),
@@ -504,6 +509,8 @@ impl MineProApp {
             theme_modal_open_time: 0.0,
             official_pack_versions: None,
             official_pack_selected_idx: 0,
+            home_mode_official: false,
+            curtain_open_time: None,
             startup_ready: false,
             startup_progress: 0.1,
             startup_status: "Verifying launcher files...".to_string(),
@@ -613,7 +620,7 @@ impl MineProApp {
                                                     .modrinth_slug()
                                                     .is_none_or(|slug| {
                                                         v.loaders.iter().any(|l| l == slug)
-                                                    });
+                                                        });
                                             mc_ok && loader_ok
                                         }) {
                                             default_idx = pos;
@@ -764,11 +771,13 @@ impl MineProApp {
                 WorkerEvent::InstanceStarted(id, pid) => {
                     self.active_download = None;
                     self.running_pids.insert(id, Some(pid));
+                    Self::save_running_pids(&self.storage.root_dir, &self.running_pids);
                     self.status_banner = Some("Minecraft is running!".to_string());
                 }
                 WorkerEvent::InstanceFinished(id, res) => {
                     self.active_download = None;
                     self.running_pids.remove(&id);
+                    Self::save_running_pids(&self.storage.root_dir, &self.running_pids);
                     self.detected_javas = java_mgr::detect_all_javas(&self.storage);
                     self.refresh_mods_counts();
                     match res {
@@ -1074,24 +1083,33 @@ impl MineProApp {
 
     fn custom_titlebar(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::top("minepro_titlebar")
-            .exact_height(46.0)
+            .exact_height(38.0)
             .frame(
                 egui::Frame::none()
                     .fill(TITLEBAR_BG)
-                    .inner_margin(egui::Margin::symmetric(14.0, 6.0))
-                    .stroke(ctx.style().visuals.window_stroke),
+                    .inner_margin(egui::Margin::symmetric(12.0, 4.0))
+                    .stroke(Stroke::NONE),
             )
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
                     if let Some(tex) = &self.logo_texture {
                         ui.add(
-                            egui::Image::new((tex.id(), Vec2::splat(22.0)))
+                            egui::Image::new((tex.id(), Vec2::splat(20.0)))
                                 .rounding(Rounding::same(5.0)),
                         );
                     }
-                    ui.label(RichText::new("MinePro").strong().size(15.0).color(TEXT_PRIMARY));
-                    pill_badge(ui, "PRO", theme::CYAN_ACCENT);
-                    ui.label(RichText::new("v1.1").size(11.5).color(TEXT_MUTED));
+                    ui.label(RichText::new("MinePro").strong().size(14.0).color(TEXT_PRIMARY));
+                    ui.label(RichText::new("v1.1").size(11.0).color(TEXT_MUTED));
+
+                    if let Some(dl) = &self.active_download {
+                        ui.add_space(10.0);
+                        ui.add(egui::Spinner::new().size(14.0).color(theme::CYAN_ACCENT));
+                        let pct = dl
+                            .fraction
+                            .map(|f| format!("{:.0}%", f * 100.0))
+                            .unwrap_or_else(|| dl.stage.clone());
+                        ui.label(RichText::new(pct).size(11.5).color(TEXT_MUTED));
+                    }
 
                     let dl_reserved = if self.active_download.is_some() {
                         110.0
@@ -1274,8 +1292,9 @@ impl MineProApp {
         let hov_prev = ctx.memory(|m| m.data.get_temp::<bool>(hov_id).unwrap_or(false));
         let hov_t = ctx.animate_bool_with_time(hov_id, hov_prev, 0.14);
 
-        let hover_bg = Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 14);
-        let active_bg = Color32::from_rgba_unmultiplied(0xcb, 0xd5, 0xe1, 34);
+        let accent = ctx.style().visuals.hyperlink_color;
+        let hover_bg = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 18);
+        let active_bg = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 38);
         let fill = lerp_color(
             lerp_color(Color32::TRANSPARENT, hover_bg, hov_t),
             active_bg,
@@ -1284,7 +1303,7 @@ impl MineProApp {
 
         let text_color = lerp_color(
             lerp_color(TEXT_MUTED, TEXT_PRIMARY, hov_t),
-            EMERALD,
+            accent,
             active_t,
         );
         let stroke = Stroke::new(
@@ -1360,6 +1379,24 @@ impl MineProApp {
                     icon_stroke,
                 );
             }
+            NavTab::Toolbox => {
+                let r = egui::Rect::from_center_size(icon_center, Vec2::new(12.0, 9.0));
+                painter.rect_stroke(r, Rounding::same(2.0), icon_stroke);
+                painter.line_segment(
+                    [
+                        Pos2::new(icon_center.x - 3.0, icon_center.y - 4.5),
+                        Pos2::new(icon_center.x - 3.0, icon_center.y - 7.0),
+                    ],
+                    icon_stroke,
+                );
+                painter.line_segment(
+                    [
+                        Pos2::new(icon_center.x + 3.0, icon_center.y - 4.5),
+                        Pos2::new(icon_center.x + 3.0, icon_center.y - 7.0),
+                    ],
+                    icon_stroke,
+                );
+            }
             NavTab::Settings => {
                 // Gear ring
                 painter.circle_stroke(icon_center, 5.2, icon_stroke);
@@ -1367,14 +1404,17 @@ impl MineProApp {
             }
         }
 
-        // Left-aligned label
-        painter.text(
-            Pos2::new(rect.left() + 36.0, rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            label,
-            egui::FontId::proportional(14.0),
-            text_color,
-        );
+        if ui.available_width() >= 80.0 {
+            // Left-aligned label
+            painter.text(
+                Pos2::new(rect.left() + 36.0, rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                label,
+                egui::FontId::proportional(14.0),
+                text_color,
+            );
+        }
+        let resp = resp.on_hover_text(label);
 
         ctx.memory_mut(|m| m.data.insert_temp(hov_id, resp.hovered()));
         if resp.hovered() {
@@ -1391,67 +1431,37 @@ impl MineProApp {
             self.active_palette();
 
         egui::SidePanel::left("minepro_sidebar")
-            .exact_width(240.0)
+            .exact_width(58.0)
             .resizable(false)
             .frame(
                 egui::Frame::none()
                     .fill(sidebar_bg)
-                    .inner_margin(egui::Margin::same(14.0))
-                    .stroke(Stroke::new(1.0_f32, border_col)),
+                    .inner_margin(egui::Margin::symmetric(8.0, 12.0))
+                    .stroke(Stroke::NONE),
             )
             .show(ctx, |ui| {
-                // Brand Card
-                egui::Frame::none()
-                    .fill(surface_bg)
-                    .rounding(Rounding::same(10.0))
-                    .stroke(Stroke::new(
-                        1.0_f32,
-                        lerp_color(border_col, accent, pulse * 0.3),
-                    ))
-                    .inner_margin(egui::Margin::same(10.0))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            if let Some(tex) = &self.logo_texture {
-                                ui.add(
-                                    egui::Image::new((tex.id(), Vec2::splat(32.0)))
-                                        .rounding(Rounding::same(7.0)),
-                                );
-                            }
-                            ui.vertical(|ui| {
-                                ui.label(
-                                    RichText::new("MinePro")
-                                        .color(TEXT_PRIMARY)
-                                        .strong()
-                                        .size(16.0),
-                                );
-                                
-                            });
-                        });
+                let mut go_home = false;
+                if let Some(tex) = &self.logo_texture {
+                    ui.vertical_centered(|ui| {
+                        let logo_btn = egui::ImageButton::new((tex.id(), Vec2::splat(34.0)))
+                            .frame(false)
+                            .rounding(Rounding::same(8.0));
+                        let resp = ui.add(logo_btn).on_hover_text("Home");
+                        if resp.hovered() {
+                            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if resp.clicked() {
+                            go_home = true;
+                        }
                     });
-
-                ui.add_space(12.0);
-
-                let new_id = Id::new("sidebar_new_inst_hov");
-                let new_hov_prev = ctx.memory(|m| m.data.get_temp::<bool>(new_id).unwrap_or(false));
-                let new_t = ctx.animate_bool_with_time(new_id, new_hov_prev, 0.14);
-                let new_btn =
-                    egui::Button::new(RichText::new("+  New Instance").color(text_on_accent).strong())
-                        .fill(lerp_color(accent, accent_hover, new_t))
-                        .rounding(Rounding::same(8.0));
-                let new_resp = ui.add_sized([ui.available_width(), 38.0], new_btn);
-                ctx.memory_mut(|m| m.data.insert_temp(new_id, new_resp.hovered()));
-                if new_resp.hovered() {
-                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
-                if new_resp.clicked() {
-                    self.open_new_modal(ctx);
+                if go_home {
+                    self.switch_tab(ctx, NavTab::Home);
                 }
 
-                ui.add_space(14.0);
+                ui.add_space(16.0);
 
                 let nav_items = [
-                    (NavTab::Home, "Home"),
                     (NavTab::Manage, "Manage Instance"),
                     (NavTab::Discover, "Discover"),
                     (NavTab::Accounts, "Accounts"),
@@ -1613,73 +1623,14 @@ impl MineProApp {
 
     fn active_palette(&self) -> (Color32, Color32, Color32, Color32, Color32, Color32) {
         // Returns: (accent, accent_hover, sidebar_bg, surface_bg, border, text_on_accent)
-        match self.config.theme_id.as_str() {
-            "light" => (
-                Color32::from_rgb(0xf8, 0xfa, 0xfc),
-                Color32::from_rgb(0xff, 0xff, 0xff),
-                Color32::from_rgb(0x1e, 0x24, 0x30),
-                Color32::from_rgb(0x25, 0x2c, 0x3a),
-                Color32::from_rgb(0x47, 0x55, 0x69),
-                Color32::from_rgb(0x0f, 0x17, 0x2a),
-            ),
-            "dark" => (
-                Color32::from_rgb(0xe2, 0xe8, 0xf0),
-                Color32::from_rgb(0xff, 0xff, 0xff),
-                Color32::from_rgb(0x08, 0x0a, 0x0e),
-                Color32::from_rgb(0x0e, 0x11, 0x17),
-                Color32::from_rgb(0x22, 0x28, 0x34),
-                Color32::from_rgb(0x09, 0x0d, 0x14),
-            ),
-            "gray" => (
-                Color32::from_rgb(0xd1, 0xd5, 0xdb),
-                Color32::from_rgb(0xf3, 0xf4, 0xf6),
-                Color32::from_rgb(0x18, 0x1a, 0x1f),
-                Color32::from_rgb(0x22, 0x25, 0x2c),
-                Color32::from_rgb(0x3f, 0x44, 0x51),
-                Color32::from_rgb(0x11, 0x18, 0x27),
-            ),
-            "bluish" => (
-                Color32::from_rgb(0x3b, 0x82, 0xf6),
-                Color32::from_rgb(0x60, 0xa5, 0xfa),
-                Color32::from_rgb(0x0b, 0x13, 0x24),
-                Color32::from_rgb(0x11, 0x1c, 0x33),
-                Color32::from_rgb(0x1e, 0x3a, 0x5f),
-                Color32::WHITE,
-            ),
-            "greenish" => (
-                Color32::from_rgb(0x1b, 0xd9, 0x6a),
-                Color32::from_rgb(0x34, 0xea, 0x80),
-                Color32::from_rgb(0x0a, 0x16, 0x12),
-                Color32::from_rgb(0x10, 0x21, 0x1b),
-                Color32::from_rgb(0x1b, 0x3d, 0x31),
-                Color32::from_rgb(0x06, 0x20, 0x13),
-            ),
-            "custom" => {
-                let [r, g, b] = self.config.custom_theme_rgb;
-                let [br, bg, bb] = self.config.custom_bg_rgb;
-                let [rr, rg, rb] = self.config.custom_border_rgb;
-                let accent = Color32::from_rgb(r, g, b);
-                let luma = (r as u32 * 299 + g as u32 * 587 + b as u32 * 114) / 1000;
-                let text_on = if luma > 140 { Color32::BLACK } else { Color32::WHITE };
-                (
-                    accent,
-                    lerp_color(accent, Color32::WHITE, 0.2),
-                    Color32::from_rgb(br, bg, bb),
-                    Color32::from_rgb(br.saturating_add(6), bg.saturating_add(6), bb.saturating_add(8)),
-                    Color32::from_rgb(rr, rg, rb),
-                    text_on,
-                )
-            }
-            _ => (
-                // Default (Obsidian)
-                EMERALD,
-                EMERALD_HOVER,
-                SIDEBAR_BG,
-                SURFACE_BG,
-                BORDER_SUBTLE,
-                EMERALD_TEXT,
-            ),
-        }
+        (
+            Color32::from_rgb(0x3b, 0x82, 0xf6),
+            Color32::from_rgb(0x60, 0xa5, 0xfa),
+            Color32::from_rgb(0x0b, 0x13, 0x24),
+            Color32::from_rgb(0x11, 0x1c, 0x33),
+            Color32::from_rgb(0x1e, 0x3a, 0x5f),
+            Color32::WHITE,
+        )
     }
 
     fn active_theme_color(&self) -> Color32 {
@@ -1696,37 +1647,88 @@ impl MineProApp {
         let painter = ui.painter_at(rect);
         if let Some(t) = tex {
             let tex_sz = t.size_vec2();
-            let rect_ar = rect.width() / rect.height().max(1.0);
-            let tex_ar = tex_sz.x / tex_sz.y.max(1.0);
-            let uv = if rect_ar > tex_ar {
-                let h = tex_ar / rect_ar;
-                let y0 = (1.0 - h) * 0.5;
-                egui::Rect::from_min_max(Pos2::new(0.0, y0), Pos2::new(1.0, y0 + h))
-            } else {
-                let w = rect_ar / tex_ar;
-                let x0 = (1.0 - w) * 0.5;
-                egui::Rect::from_min_max(Pos2::new(x0, 0.0), Pos2::new(x0 + w, 1.0))
-            };
-            painter.image(t.id(), rect, uv, Color32::WHITE);
-            let overlay = if is_home {
-                Color32::from_rgba_unmultiplied(
-                    theme_color.r() / 8,
-                    theme_color.g() / 8,
-                    theme_color.b() / 8,
-                    48,
-                )
-            } else {
-                Color32::from_rgba_unmultiplied(
-                    (theme_color.r() as u16 / 5) as u8,
-                    (theme_color.g() as u16 / 5) as u8,
-                    (theme_color.b() as u16 / 5) as u8,
-                    175,
-                )
-            };
-            painter.rect_filled(rect, Rounding::ZERO, overlay);
-        } else {
-            painter.rect_filled(rect, Rounding::ZERO, theme::CANVAS_BG);
+            let rect_sz = rect.size();
+            let scale = (rect_sz.x / tex_sz.x.max(1.0)).max(rect_sz.y / tex_sz.y.max(1.0));
+            let draw_sz = tex_sz * scale;
+            let draw_rect = egui::Rect::from_center_size(rect.center(), draw_sz);
+            painter.image(
+                t.id(),
+                draw_rect,
+                egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
+            painter.rect_filled(
+                rect,
+                Rounding::ZERO,
+                Color32::from_rgba_unmultiplied(8, 14, 28, if is_home { 95 } else { 165 }),
+            );
+            return;
         }
+        // Starry twilight sky gradient + layered mountain silhouettes (fallback)
+        let sky_top = Color32::from_rgb(
+            (18u16 + (theme_color.r() as u16 / 20)) as u8,
+            (22u16 + (theme_color.g() as u16 / 20)) as u8,
+            (48u16 + (theme_color.b() as u16 / 12)) as u8,
+        );
+        let sky_horizon = Color32::from_rgb(
+            (58u16 + (theme_color.r() as u16 / 8)) as u8,
+            (54u16 + (theme_color.g() as u16 / 8)) as u8,
+            (96u16 + (theme_color.b() as u16 / 6)) as u8,
+        );
+        let bands = 16;
+        for i in 0..bands {
+            let t = i as f32 / (bands - 1) as f32;
+            let y0 = rect.top() + rect.height() * (i as f32 / bands as f32) * 0.65;
+            let y1 = rect.top() + rect.height() * ((i + 1) as f32 / bands as f32) * 0.65;
+            painter.rect_filled(
+                egui::Rect::from_min_max(Pos2::new(rect.left(), y0), Pos2::new(rect.right(), y1 + 1.0)),
+                Rounding::ZERO,
+                lerp_color(sky_top, sky_horizon, t),
+            );
+        }
+        // Subtle stars
+        let stars = [
+            (0.12, 0.14), (0.28, 0.08), (0.42, 0.19), (0.58, 0.11),
+            (0.73, 0.16), (0.86, 0.09), (0.19, 0.27), (0.64, 0.24),
+        ];
+        for (sx, sy) in stars {
+            painter.circle_filled(
+                Pos2::new(rect.left() + rect.width() * sx, rect.top() + rect.height() * sy),
+                1.3,
+                Color32::from_rgba_unmultiplied(255, 255, 255, 130),
+            );
+        }
+        // Far & near mountain silhouettes
+        let base_y = rect.top() + rect.height() * 0.62;
+        let far_pts = vec![
+            Pos2::new(rect.left(), rect.bottom()),
+            Pos2::new(rect.left(), base_y + 20.0),
+            Pos2::new(rect.left() + rect.width() * 0.22, base_y - 28.0),
+            Pos2::new(rect.left() + rect.width() * 0.45, base_y + 12.0),
+            Pos2::new(rect.left() + rect.width() * 0.68, base_y - 36.0),
+            Pos2::new(rect.left() + rect.width() * 0.88, base_y + 8.0),
+            Pos2::new(rect.right(), base_y - 14.0),
+            Pos2::new(rect.right(), rect.bottom()),
+        ];
+        painter.add(egui::Shape::convex_polygon(
+            far_pts,
+            Color32::from_rgb(36, 38, 66),
+            Stroke::NONE,
+        ));
+        let near_pts = vec![
+            Pos2::new(rect.left(), rect.bottom()),
+            Pos2::new(rect.left(), base_y + 42.0),
+            Pos2::new(rect.left() + rect.width() * 0.30, base_y + 8.0),
+            Pos2::new(rect.left() + rect.width() * 0.56, base_y + 34.0),
+            Pos2::new(rect.left() + rect.width() * 0.82, base_y + 4.0),
+            Pos2::new(rect.right(), base_y + 26.0),
+            Pos2::new(rect.right(), rect.bottom()),
+        ];
+        painter.add(egui::Shape::convex_polygon(
+            near_pts,
+            Color32::from_rgb(20, 23, 40),
+            Stroke::NONE,
+        ));
     }
 
     fn render_home_tab(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
@@ -1853,15 +1855,15 @@ impl MineProApp {
                 });
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let manage_btn = egui::Button::new(
-                    RichText::new("Manage Instance").size(12.5).color(TEXT_PRIMARY),
+                let plus_btn = egui::Button::new(
+                    RichText::new("+").size(16.0).strong().color(TEXT_PRIMARY),
                 )
                 .fill(glass_fill)
                 .stroke(glass_stroke)
-                .rounding(Rounding::same(14.0))
-                .min_size(Vec2::new(0.0, 30.0));
-                if ui.add(manage_btn).clicked() {
-                    self.switch_tab(ctx, NavTab::Manage);
+                .rounding(Rounding::same(10.0))
+                .min_size(Vec2::new(32.0, 32.0));
+                if ui.add(plus_btn).on_hover_text("Create New Instance").clicked() {
+                    self.open_new_modal(ctx);
                 }
             });
         });
@@ -1878,356 +1880,407 @@ ctx.request_repaint_after(
 
 let float_y = (time_now * 1.2).sin() as f32 * 3.5;
 
-ui.vertical_centered(|ui| {
-    if let Some(tex) = &self.home_title_texture {
-        let tex_size = tex.size_vec2();
-        let target_h = 280.0_f32;
-        let aspect = if tex_size.y > 0.0 { tex_size.x / tex_size.y } else { 3.0 };
-        let target_w = (target_h * aspect).min(ui.available_width() - 40.0);
-        let draw_h = target_w / aspect;
-        let (rect, _) = ui.allocate_exact_size(
-            Vec2::new(target_w, draw_h + 12.0),
-            Sense::hover(),
-        );
-        let img_rect = egui::Rect::from_center_size(
-            Pos2::new(rect.center().x, rect.center().y + float_y),
-            Vec2::new(target_w, draw_h),
-        );
-        ui.painter().image(
-            tex.id(),
-            img_rect,
-            egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-            Color32::WHITE,
-        );
-        
-    } else {
-        let (rect, _) = ui.allocate_exact_size(
-            Vec2::new(900.0, 190.0),
-            Sense::hover(),
-        );
-        let pos = Pos2::new(rect.center().x, rect.center().y + float_y);
-        let font = egui::FontId::new(165.0, egui::FontFamily::Name("display".into()));
-        ui.painter().text(
-            pos,
-            egui::Align2::CENTER_CENTER,
-            "MinePro",
-            font,
-            Color32::from_rgb(250, 247, 255),
-        );
-    }
-});
+let avail_h = ui.available_height();
+ui.add_space((avail_h * 0.22).clamp(36.0, 180.0));
+let block_w = 260.0_f32;
+ui.horizontal(|ui| {
+    ui.add_space((ui.available_width() * 0.05).clamp(20.0, 80.0));
+    // Left column: Launcher controls
+    ui.vertical(|ui| {
+        ui.set_width(block_w);
+        let accent = ui.ctx().style().visuals.hyperlink_color;
 
-        ui.add_space((avail_h - top_gap - 485.0).max(6.0));
-        ui.columns(2, |cols| {
-            cols[0].vertical_centered(|ui| {
-                egui::Frame::none()
-                    .fill(glass_fill)
-                    .rounding(Rounding::same(18.0))
-                    .stroke(glass_stroke)
-                    .inner_margin(egui::Margin::symmetric(18.0, 16.0))
-                    .show(ui, |ui| {
-                        let card_w = (ui.available_width() - 20.0).min(380.0).max(240.0);
-                        ui.set_width(card_w);
-                        ui.set_min_height(135.0);
-                    ui.vertical(|ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(
+                // Row 1: "Custom" / "Official" + push-toggle (I / O)
+                ui.horizontal(|ui| {
+                    ui.set_width(block_w);
+                    ui.label(
+                        RichText::new(if self.home_mode_official {
+                            "Official"
+                        } else {
+                            "Custom"
+                        })
+                        .size(13.0)
+                        .strong()
+                        .color(TEXT_MUTED),
+                    );
+                    ui.add_space(88.0);
+                    let toggle_lbl = if self.home_mode_official { "O" } else { "I" };
+                    let toggle_btn = egui::Button::new(
+                        RichText::new(toggle_lbl)
+                            .size(10.5)
+                            .strong()
+                            .color(Color32::WHITE),
+                    )
+                    .fill(if self.home_mode_official {
+                        Color32::from_rgb(16, 20, 28)
+                    } else {
+                        accent
+                    })
+                    .stroke(Stroke::new(1.0_f32, if self.home_mode_official { ui.ctx().style().visuals.window_stroke.color } else { accent }))
+                    .rounding(Rounding::same(5.0))
+                    .min_size(Vec2::new(22.0, 20.0));
+                    if ui
+                        .add(toggle_btn)
+                        .on_hover_text(if self.home_mode_official {
+                            "Switch to Custom Instances (I)"
+                        } else {
+                            "Switch to MinePro Official Pack (O)"
+                        })
+                        .clicked()
+                    {
+                        self.home_mode_official = !self.home_mode_official;
+                    }
+                });
+
+                ui.add_space(4.0);
+
+                if !self.home_mode_official {
+                    // Row 2: Instance name (left-aligned, clickable to switch instance)
+                    let popup_id = ui.make_persistent_id("home_borderless_inst_popup");
+                    let name_resp = ui
+                        .add(
+                            egui::Button::new(
                                 RichText::new(&sel_inst.name)
+                                    .size(32.0)
                                     .strong()
-                                    .size(20.0)
                                     .color(TEXT_PRIMARY),
-                            );
-                            ui.add_space(8.0);
-                            ui.label(RichText::new(&sel_sub).size(12.5).color(EMERALD));
-                        });
-
-                        ui.add_space(10.0);
-                        egui::ComboBox::from_id_salt("home_instance_dropdown")
-                            .selected_text(sel_ver_label)
-                            .width(ui.available_width())
-                            .show_ui(ui, |ui| {
-                                for inst in &self.instances {
-                                    let label = match inst.loader {
-                                        ModLoader::Vanilla => {
-                                            format!("{}  (MC {} • Vanilla)", inst.name, inst.mc_version)
-                                        }
-                                        _ if !inst.loader_version.trim().is_empty() => format!(
-                                            "{}  (MC {} • {} {})",
-                                            inst.name,
-                                            inst.mc_version,
-                                            inst.loader.label(),
-                                            inst.loader_version.trim()
-                                        ),
-                                        _ => format!(
-                                            "{}  (MC {} • {})",
-                                            inst.name,
-                                            inst.mc_version,
-                                            inst.loader.label()
-                                        ),
-                                    };
-                                    ui.selectable_value(
-                                        &mut self.selected_instance_id,
-                                        Some(inst.id.clone()),
-                                        label,
-                                    );
+                            )
+                            .frame(false),
+                        )
+                        .on_hover_text("Click to switch instance");
+                    if name_resp.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if name_resp.clicked() {
+                        ui.memory_mut(|m| m.toggle_popup(popup_id));
+                    }
+                    egui::popup_below_widget(
+                        ui,
+                        popup_id,
+                        &name_resp,
+                        egui::PopupCloseBehavior::CloseOnClick,
+                        |ui| {
+                            ui.set_min_width(220.0);
+                            for inst in &self.instances {
+                                let lbl = format!("{}  ({})", inst.name, inst.mc_version);
+                                if ui
+                                    .selectable_label(
+                                        self.selected_instance_id.as_deref()
+                                            == Some(inst.id.as_str()),
+                                        lbl,
+                                    )
+                                    .clicked()
+                                {
+                                    self.selected_instance_id = Some(inst.id.clone());
                                 }
-                            });
+                            }
+                        },
+                    );
 
-                        ui.add_space(10.0);
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 8.0;
+                    // Row 3: MC version + loader
+                    ui.label(
+                        RichText::new(&sel_sub)
+                            .size(13.0)
+                            .color(TEXT_MUTED),
+                    );
 
-                            let is_busy = running_pid.is_some();
-                            let play_lbl = if let Some(Some(_)) = running_pid {
-                                "RUNNING".to_string()
-                            } else if running_pid.is_some() {
+                    ui.add_space(10.0);
+
+                    // Row 4: Play + Gear right next to it (matching Official)
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        let is_running = matches!(running_pid, Some(Some(_)));
+                        let is_busy = running_pid.is_some();
+
+                        if is_running {
+                            let stop_btn = egui::Button::new(
+                                RichText::new("■  Stop")
+                                    .size(14.0)
+                                    .strong()
+                                    .color(Color32::WHITE),
+                            )
+                            .fill(DANGER)
+                            .rounding(Rounding::same(10.0))
+                            .min_size(Vec2::new(116.0, 38.0));
+                            if ui.add(stop_btn).clicked() {
+                                stop_id = Some(sel_inst.id.clone());
+                            }
+                        } else {
+                            let play_lbl = if is_busy {
                                 dl_state
                                     .as_ref()
                                     .and_then(|d| d.fraction)
                                     .map(|f| format!("{:.0}%", f * 100.0))
-                                    .unwrap_or_else(|| "WAIT".to_string())
+                                    .unwrap_or_else(|| "WAIT...".to_string())
                             } else {
-                                "PLAY".to_string()
+                                "▶  Play".to_string()
                             };
                             let play_btn = egui::Button::new(
                                 RichText::new(play_lbl)
-                                    .size(14.5)
-                                    .color(EMERALD_TEXT)
-                                    .strong(),
+                                    .size(14.0)
+                                    .strong()
+                                    .color(Color32::WHITE),
                             )
-                            .fill(EMERALD)
+                            .fill(accent)
                             .rounding(Rounding::same(10.0))
-                            .min_size(Vec2::new(112.0, 38.0));
-                            let play_resp = ui.add_enabled(!is_busy, play_btn);
-                            if play_resp.hovered() {
+                            .min_size(Vec2::new(116.0, 38.0));
+                            let resp = ui.add_enabled(!is_busy, play_btn);
+                            if resp.hovered() && !is_busy {
                                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                             }
-                            if play_resp.clicked() {
+                            if resp.clicked() {
                                 launch_idx = Some(selected_idx);
                             }
+                        }
 
-                            let can_stop = matches!(running_pid, Some(Some(_)));
-                            let stop_btn = egui::Button::new(
-                                RichText::new("STOP")
-                                    .size(13.0)
-                                    .color(if can_stop { Color32::WHITE } else { TEXT_MUTED })
-                                    .strong(),
-                            )
-                            .fill(if can_stop {
-                                DANGER
-                            } else {
-                                Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 14)
-                            })
-                            .stroke(glass_stroke)
-                            .rounding(Rounding::same(10.0))
-                            .min_size(Vec2::new(76.0, 38.0));
-                            if ui.add_enabled(can_stop, stop_btn).clicked() {
-                                stop_id = Some(sel_inst.id.clone());
-                            }
-
-                            let files_btn = egui::Button::new(
-                                RichText::new("Files")
-                                    .size(13.0)
-                                    .color(TEXT_PRIMARY)
-                                    .strong(),
-                            )
-                            .fill(Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 14))
-                            .stroke(glass_stroke)
-                            .rounding(Rounding::same(10.0))
-                            .min_size(Vec2::new(76.0, 38.0));
-                            if ui.add(files_btn).clicked() {
-                                open_folder_in_explorer(&self.storage.game_dir(&sel_inst.id));
-                            }
-                        });
-
-                        if let Some(ref dl) = dl_state {
-                            ui.add_space(10.0);
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(&dl.stage).size(11.5).color(TEXT_PRIMARY));
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        ui.label(
-                                            RichText::new(&dl.detail)
-                                                .size(11.5)
-                                                .strong()
-                                                .color(EMERALD),
-                                        );
-                                    },
-                                );
-                            });
-                            ui.add_space(4.0);
-                            draw_progress_bar(ui, dl.fraction, EMERALD, 532.0, 7.0, time_now);
+                        let gear_btn = egui::Button::new(
+                            RichText::new("⚙").size(16.0).color(TEXT_PRIMARY),
+                        )
+                        .fill(ui.ctx().style().visuals.widgets.inactive.bg_fill)
+                        .stroke(ui.ctx().style().visuals.window_stroke)
+                        .rounding(Rounding::same(10.0))
+                        .min_size(Vec2::new(38.0, 38.0));
+                        if ui
+                            .add(gear_btn)
+                            .on_hover_text("Instance Settings")
+                            .clicked()
+                        {
+                            self.editing_instance_idx = Some(selected_idx);
+                            self.edit_modal_open_time = ui.ctx().input(|i| i.time);
                         }
                     });
-                });
-            });
+                } else {
+                    let official_idx = self.instances.iter().position(|i| {
+                        i.name == "MinePro Official" || i.name.eq_ignore_ascii_case("minepro")
+                    });
+                    let official_inst_id = official_idx.map(|i| self.instances[i].id.clone());
+                    let official_running = official_inst_id
+                        .as_ref()
+                        .and_then(|id| self.running_pids.get(id).copied());
 
-            cols[1].vertical_centered(|ui| {
-                egui::Frame::none()
-                    .fill(glass_fill)
-                    .rounding(Rounding::same(18.0))
-                    .stroke(glass_stroke)
-                    .inner_margin(egui::Margin::symmetric(18.0, 16.0))
-                    .show(ui, |ui| {
-                        let card_w = (ui.available_width() - 20.0).min(380.0).max(240.0);
-                        ui.set_width(card_w);
-                        ui.set_min_height(135.0);
-                        let official_idx = self
-                            .instances
-                            .iter()
-                            .position(|i| i.name == "MinePro Official" || i.name.eq_ignore_ascii_case("minepro"));
-                        let official_inst_id =
-                            official_idx.map(|i| self.instances[i].id.clone());
-                        let official_running = official_inst_id
-                            .as_ref()
-                            .and_then(|id| self.running_pids.get(id).copied());
-
-                        ui.horizontal(|ui| {
+                    match &self.official_pack_versions {
+                        None => {
                             ui.label(
-                                RichText::new("MinePro Official Pack")
+                                RichText::new("Loading...")
+                                    .size(32.0)
                                     .strong()
-                                    .size(16.0)
                                     .color(TEXT_PRIMARY),
                             );
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if let Some(Ok(vers)) = &self.official_pack_versions {
-                                    if !vers.is_empty() {
-                                        let idx =
-                                            self.official_pack_selected_idx.min(vers.len() - 1);
-                                        let chosen = vers[idx].clone();
-                                        let btn_lbl = if official_idx.is_some() {
-                                            "Installed"
-                                        } else {
-                                            "Install Pack"
+                            ui.label(
+                                RichText::new("MinePro Official")
+                                    .size(12.5)
+                                    .color(TEXT_MUTED),
+                            );
+                        }
+                        Some(Err(err)) => {
+                            ui.label(
+                                RichText::new("MinePro Official")
+                                    .size(32.0)
+                                    .strong()
+                                    .color(TEXT_PRIMARY),
+                            );
+                            ui.label(RichText::new(err).size(12.0).color(DANGER));
+                        }
+                        Some(Ok(vers)) if vers.is_empty() => {
+                            ui.label(
+                                RichText::new("MinePro Official")
+                                    .size(32.0)
+                                    .strong()
+                                    .color(TEXT_PRIMARY),
+                            );
+                            ui.label(
+                                RichText::new("No versions found.")
+                                    .size(12.5)
+                                    .color(TEXT_MUTED),
+                            );
+                        }
+                        Some(Ok(vers)) => {
+                            let idx = self.official_pack_selected_idx.min(vers.len() - 1);
+                            let chosen = vers[idx].clone();
+                            let chosen_lbl = format!(
+                                "{} (MC {})",
+                                chosen.version_number,
+                                chosen.game_versions.join(", ")
+                            );
+                            let ver_resp = ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new(&chosen_lbl)
+                                            .size(30.0)
+                                            .strong()
+                                            .color(TEXT_PRIMARY),
+                                    )
+                                    .frame(false),
+                                )
+                                .on_hover_text("Click to change version");
+                            if ver_resp.hovered() {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            let popup_id = ui.make_persistent_id("official_ver_popup");
+                            if ver_resp.clicked() {
+                                ui.memory_mut(|m| m.toggle_popup(popup_id));
+                            }
+                            egui::popup_below_widget(
+                                ui,
+                                popup_id,
+                                &ver_resp,
+                                egui::PopupCloseBehavior::CloseOnClick,
+                                |ui| {
+                                    for (i, v) in vers.iter().enumerate() {
+                                        let lbl = format!(
+                                            "{} (MC {})",
+                                            v.version_number,
+                                            v.game_versions.join(", ")
+                                        );
+                                        ui.selectable_value(
+                                            &mut self.official_pack_selected_idx,
+                                            i,
+                                            lbl,
+                                        );
+                                    }
+                                },
+                            );
+                            ui.label(
+                                RichText::new("MinePro Official")
+                                    .size(12.5)
+                                    .color(TEXT_MUTED),
+                            );
+
+                            ui.add_space(14.0);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                let is_running = matches!(official_running, Some(Some(_)));
+                                let official_installed = official_idx.is_some_and(|oidx| {
+                                    let inst = &self.instances[oidx];
+                                    let mc_match = chosen.game_versions.is_empty()
+                                        || chosen.game_versions.iter().any(|g| g == &inst.mc_version);
+                                    let has_mods = self.mods_count_cache.get(&inst.id).copied().unwrap_or(0) > 0;
+                                    mc_match && has_mods
+                                });
+                                if is_running {
+                                    let stop_btn = egui::Button::new(
+                                        RichText::new("■  Stop")
+                                            .size(14.0)
+                                            .strong()
+                                            .color(Color32::WHITE),
+                                    )
+                                    .fill(DANGER)
+                                    .rounding(Rounding::same(10.0))
+                                    .min_size(Vec2::new(116.0, 38.0));
+                                    if ui.add(stop_btn).clicked() {
+                                        stop_id = official_inst_id;
+                                    }
+                                } else if official_installed {
+                                    let oidx = official_idx.unwrap();
+                                    let play_btn = egui::Button::new(
+                                        RichText::new("▶  Play")
+                                            .size(14.0)
+                                            .strong()
+                                            .color(Color32::WHITE),
+                                    )
+                                    .fill(accent)
+                                    .rounding(Rounding::same(10.0))
+                                    .min_size(Vec2::new(116.0, 38.0));
+                                    if ui.add(play_btn).clicked() {
+                                        launch_idx = Some(oidx);
+                                    }
+                                } else {
+                                    let inst_btn = egui::Button::new(
+                                        RichText::new("Install Pack")
+                                            .size(14.0)
+                                            .strong()
+                                            .color(Color32::WHITE),
+                                    )
+                                    .fill(accent)
+                                    .rounding(Rounding::same(10.0))
+                                    .min_size(Vec2::new(116.0, 38.0));
+                                    if ui.add(inst_btn).clicked() {
+                                        let hit = ModrinthHit {
+                                            project_id: "minepro".to_string(),
+                                            title: "MinePro".to_string(),
+                                            description: "MinePro Official Modpack".to_string(),
+                                            author: "nsaOG_".to_string(),
+                                            downloads: 0,
+                                            icon_url: String::new(),
+                                            slug: "minepro".to_string(),
+                                            categories: Vec::new(),
                                         };
-                                        if Self::primary_button(
-                                            ui,
-                                            "home_install_official",
-                                            btn_lbl,
-                                        )
+                                        self.status_banner = Some(format!(
+                                            "Installing MinePro Official Pack ({})...",
+                                            chosen.version_number
+                                        ));
+                                        modrinth::install_modrinth_version(
+                                            hit,
+                                            ModrinthContentType::Modpack,
+                                            chosen,
+                                            Some("MinePro Official".to_string()),
+                                            None,
+                                            self.storage.clone(),
+                                            self.config.default_memory_mb,
+                                            self.tx.clone(),
+                                        );
+                                    }
+                                }
+                                if let Some(oidx) = official_idx {
+                                    let gear_btn = egui::Button::new(
+                                        RichText::new("⚙").size(16.0).color(TEXT_PRIMARY),
+                                    )
+                                    .fill(ui.ctx().style().visuals.widgets.inactive.bg_fill)
+                                    .stroke(ui.ctx().style().visuals.window_stroke)
+                                    .rounding(Rounding::same(10.0))
+                                    .min_size(Vec2::new(38.0, 38.0));
+                                    if ui
+                                        .add(gear_btn)
+                                        .on_hover_text("Instance Settings")
                                         .clicked()
-                                        {
-                                            let hit = ModrinthHit {
-                                                project_id: "minepro".to_string(),
-                                                title: "MinePro".to_string(),
-                                                description: "MinePro Official Modpack".to_string(),
-                                                author: "nsaOG_".to_string(),
-                                                downloads: 0,
-                                                icon_url: String::new(),
-                                                slug: "minepro".to_string(),
-                                                categories: Vec::new(),
-                                            };
-                                            self.status_banner = Some(format!(
-                                                "Installing MinePro Official Pack ({})...",
-                                                chosen.version_number
-                                            ));
-                                            modrinth::install_modrinth_version(
-                                                hit,
-                                                ModrinthContentType::Modpack,
-                                                chosen,
-                                                Some("MinePro Official".to_string()),
-                                                None,
-                                                self.storage.clone(),
-                                                self.config.default_memory_mb,
-                                                self.tx.clone(),
-                                            );
-                                        }
+                                    {
+                                        self.editing_instance_idx = Some(oidx);
+                                        self.edit_modal_open_time = ui.ctx().input(|i| i.time);
                                     }
                                 }
                             });
-                        });
-                        ui.add_space(10.0);
-                        match &self.official_pack_versions {
-                            None => {
-                                ui.label(
-                                    RichText::new("Loading available Minecraft versions...")
-                                        .size(12.0)
-                                        .color(TEXT_MUTED),
-                                );
-                            }
-                            Some(Err(err)) => {
-                                ui.label(RichText::new(err).size(12.0).color(DANGER));
-                            }
-                            Some(Ok(vers)) if vers.is_empty() => {
-                                ui.label(
-                                    RichText::new("No versions found for MinePro modpack.")
-                                        .size(12.0)
-                                        .color(TEXT_MUTED),
-                                );
-                            }
-                            Some(Ok(vers)) => {
-                                let idx = self.official_pack_selected_idx.min(vers.len() - 1);
-                                let chosen = &vers[idx];
-                                let chosen_label = format!(
-                                    "{} (MC {})",
-                                    chosen.version_number,
-                                    chosen.game_versions.join(", ")
-                                );
-                                egui::ComboBox::from_id_salt("official_pack_ver_combo")
-                                    .selected_text(&chosen_label)
-                                    .width(ui.available_width())
-                                    .show_ui(ui, |ui| {
-                                        for (i, v) in vers.iter().enumerate() {
-                                            let lbl = format!(
-                                                "{} (MC {})",
-                                                v.version_number,
-                                                v.game_versions.join(", ")
-                                            );
-                                            ui.selectable_value(
-                                                &mut self.official_pack_selected_idx,
-                                                i,
-                                                lbl,
-                                            );
-                                        }
-                                    });
-                            }
                         }
-                        ui.add_space(10.0);
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 8.0;
-                            let can_play = official_idx.is_some() && official_running.is_none();
-                            let play_btn = egui::Button::new(
-                                RichText::new("PLAY")
-                                    .size(14.0)
-                                    .strong()
-                                    .color(if can_play {
-                                        EMERALD_TEXT
-                                    } else {
-                                        TEXT_MUTED
-                                    }),
-                            )
-                            .fill(if can_play {
-                                EMERALD
-                            } else {
-                                Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 18)
-                            })
-                            .rounding(Rounding::same(10.0))
-                            .min_size(Vec2::new(112.0, 38.0));
-                            if ui.add_enabled(can_play, play_btn).clicked() {
-                                launch_idx = official_idx;
-                            }
+                    }
+                }
+            });
 
-                            let can_stop = matches!(official_running, Some(Some(_)));
-                            let stop_btn = egui::Button::new(
-                                RichText::new("STOP")
-                                    .size(13.0)
-                                    .color(if can_stop { Color32::WHITE } else { TEXT_MUTED })
-                                    .strong(),
-                            )
-                            .fill(if can_stop {
-                                DANGER
-                            } else {
-                                Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 14)
-                            })
-                            .stroke(glass_stroke)
-                            .rounding(Rounding::same(10.0))
-                            .min_size(Vec2::new(76.0, 38.0));
-                            if ui.add_enabled(can_stop, stop_btn).clicked() {
-                                stop_id = official_inst_id;
-                            }
-                        });
-                    });
+            // Right column: MinePro Logo
+            ui.vertical_centered(|ui| {
+                if let Some(tex) = &self.home_title_texture {
+                    let tex_size = tex.size_vec2();
+                    let target_h = (avail_h * 0.48).clamp(220.0, 420.0);
+                    let aspect = if tex_size.y > 0.0 { tex_size.x / tex_size.y } else { 3.0 };
+                    let target_w = (target_h * aspect).min(ui.available_width() - 24.0);
+                    let draw_h = target_w / aspect;
+                    let (rect, _) = ui.allocate_exact_size(
+                        Vec2::new(target_w, draw_h + 12.0),
+                        Sense::hover(),
+                    );
+                    let img_rect = egui::Rect::from_center_size(
+                        Pos2::new(rect.center().x, rect.center().y + float_y),
+                        Vec2::new(target_w, draw_h),
+                    );
+                    ui.painter().image(
+                        tex.id(),
+                        img_rect,
+                        egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                } else {
+                    let (rect, _) = ui.allocate_exact_size(
+                        Vec2::new(500.0, 160.0),
+                        Sense::hover(),
+                    );
+                    let pos = Pos2::new(rect.center().x, rect.center().y + float_y);
+                    let font = egui::FontId::new(120.0, egui::FontFamily::Name("display".into()));
+                    ui.painter().text(
+                        pos,
+                        egui::Align2::CENTER_CENTER,
+                        "MinePro",
+                        font,
+                        Color32::from_rgb(250, 247, 255),
+                    );
+                }
             });
         });
 
@@ -2403,33 +2456,6 @@ ui.vertical_centered(|ui| {
             self.manage_sub_tab,
             ManageSubTab::Mods | ManageSubTab::Shaders | ManageSubTab::ResourcePacks
         ) {
-            egui::Frame::none()
-                .fill(Color32::from_rgba_unmultiplied(0xcb, 0xd5, 0xe1, 14))
-                .rounding(Rounding::same(10.0))
-                .stroke(Stroke::new(
-                    1.0_f32,
-                    Color32::from_rgba_unmultiplied(0xcb, 0xd5, 0xe1, 70),
-                ))
-                .inner_margin(egui::Margin::symmetric(12.0, 8.0))
-                .show(ui, |ui| {
-                    ui.set_width((ui.available_width() - 24.0).max(260.0));
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(format!(
-                                "Drag & drop .jar / .zip files anywhere here to add to {}/",
-                                self.manage_sub_tab.folder_name()
-                            ))
-                            .size(12.0)
-                            .color(EMERALD),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.button("Open Folder").clicked() {
-                                open_folder_in_explorer(&target_dir);
-                            }
-                        });
-                    });
-                });
-            ui.add_space(8.0);
         }
 
         let mut entries: Vec<std::path::PathBuf> = fs::read_dir(&target_dir)
@@ -2441,7 +2467,9 @@ ui.vertical_centered(|ui| {
             .collect();
         entries.sort();
 
-        egui::ScrollArea::vertical().show(ui, |ui| {
+        egui::ScrollArea::vertical()
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .show(ui, |ui| {
             if entries.is_empty() {
                 ui.label(
                     RichText::new(format!(
@@ -2632,13 +2660,14 @@ ui.vertical_centered(|ui| {
                                     ui.label(RichText::new("..").color(TEXT_MUTED).size(11.0));
                                 } else {
                                     let is_cur = p == self.modrinth_page;
+                                    let accent = ui.ctx().style().visuals.hyperlink_color;
                                     let btn = egui::Button::new(
                                         RichText::new(format!("{}", p + 1))
                                             .size(11.5)
-                                            .color(if is_cur { EMERALD_TEXT } else { TEXT_PRIMARY })
+                                            .color(if is_cur { Color32::WHITE } else { TEXT_PRIMARY })
                                             .strong(),
                                     )
-                                    .fill(if is_cur { EMERALD } else { CARD_BG })
+                                    .fill(if is_cur { accent } else { CARD_BG })
                                     .rounding(Rounding::same(12.0))
                                     .min_size(Vec2::new(26.0, 24.0));
                                     if ui.add(btn).clicked() && !is_cur {
@@ -2700,7 +2729,9 @@ ui.vertical_centered(|ui| {
         };
 
         let mut install_hit: Option<ModrinthHit> = None;
-        egui::ScrollArea::vertical().show(ui, |ui| {
+        egui::ScrollArea::vertical()
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .show(ui, |ui| {
             let avail_w = ui.available_width();
             let cols = 3usize;
             let card_w = ((avail_w - 24.0) / cols as f32).max(220.0);
@@ -2718,7 +2749,11 @@ ui.vertical_centered(|ui| {
                             .rounding(Rounding::same(12.0))
                             .stroke(Stroke::new(
                                 1.0_f32,
-                                lerp_color(BORDER_SUBTLE, EMERALD, hov_t * 0.7),
+                                lerp_color(
+                                    ctx.style().visuals.window_stroke.color,
+                                    ctx.style().visuals.hyperlink_color,
+                                    hov_t * 0.85,
+                                ),
                             ))
                             .inner_margin(egui::Margin::same(12.0))
                             .show(ui, |ui| {
@@ -2752,7 +2787,7 @@ ui.vertical_centered(|ui| {
                                                             .strong()
                                                             .size(16.0),
                                                     );
-                                                });
+                                                    });
                                         }
                                         ui.vertical(|ui| {
                                             let title_short = sanitize_ascii_preview(&hit.title, 26);
@@ -2771,8 +2806,8 @@ ui.vertical_centered(|ui| {
                                                 .color(EMERALD)
                                                 .size(11.0),
                                             );
+                                            });
                                         });
-                                    });
 
                                     ui.add_space(6.0);
                                     let desc = sanitize_ascii_preview(&hit.description, 78);
@@ -2782,9 +2817,13 @@ ui.vertical_centered(|ui| {
                                     if !hit.categories.is_empty() {
                                         ui.horizontal_wrapped(|ui| {
                                             for cat in hit.categories.iter().take(2) {
-                                                pill_badge(ui, cat, TEXT_MUTED);
+                                                ui.label(
+                                                    RichText::new(cat)
+                                                        .size(11.0)
+                                                        .color(TEXT_MUTED),
+                                                );
                                             }
-                                        });
+                                            });
                                     }
 
                                     ui.add_space(8.0);
@@ -2814,7 +2853,7 @@ ui.vertical_centered(|ui| {
                                             if ui.add(upg_btn).clicked() {
                                                 install_hit = Some(hit.clone());
                                             }
-                                            pill_badge(ui, "Installed", EMERALD);
+                                            pill_badge(ui, "Installed", ui.ctx().style().visuals.hyperlink_color);
                                         } else if Self::primary_button(
                                             ui,
                                             &format!("mr_inst_{}", hit.project_id),
@@ -2830,8 +2869,8 @@ ui.vertical_centered(|ui| {
                                                 hit.slug
                                             ));
                                         }
+                                        });
                                     });
-                                });
                             });
                         ctx.memory_mut(|m| m.data.insert_temp(hov_id, resp.response.hovered()));
                     }
@@ -2868,7 +2907,9 @@ ui.vertical_centered(|ui| {
         let mut set_active: Option<String> = None;
         let mut remove_idx: Option<usize> = None;
 
-        egui::ScrollArea::vertical().show(ui, |ui| {
+        egui::ScrollArea::vertical()
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .show(ui, |ui| {
             let total_w = ui.available_width();
 
             ui.columns(2, |cols| {
@@ -2877,16 +2918,14 @@ ui.vertical_centered(|ui| {
                     egui::Frame::none()
                         .fill(SURFACE_BG)
                         .rounding(Rounding::same(12.0))
-                        .stroke(Stroke::new(
-                            1.0_f32,
-                            Color32::from_rgba_unmultiplied(0xcb, 0xd5, 0xe1, 85),
-                        ))
+                        .stroke(ui.ctx().style().visuals.window_stroke)
                         .inner_margin(egui::Margin::same(16.0))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            ui.set_min_height(168.0);
+                            ui.set_min_height(185.0);
                             ui.vertical(|ui| {
-                                pill_badge(ui, "OFFLINE ACCOUNT", EMERALD);
+                                let accent = ui.ctx().style().visuals.hyperlink_color;
+                                pill_badge(ui, "OFFLINE ACCOUNT", accent);
                                 ui.add_space(6.0);
                                 ui.label(
                                     RichText::new("Offline Player Name")
@@ -2948,14 +2987,11 @@ ui.vertical_centered(|ui| {
                     egui::Frame::none()
                         .fill(SURFACE_BG)
                         .rounding(Rounding::same(12.0))
-                        .stroke(Stroke::new(
-                            1.0_f32,
-                            Color32::from_rgba_unmultiplied(0x94, 0xa3, 0xb8, 95),
-                        ))
+                        .stroke(ui.ctx().style().visuals.window_stroke)
                         .inner_margin(egui::Margin::same(16.0))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            ui.set_min_height(168.0);
+                            ui.set_min_height(185.0);
                             ui.vertical(|ui| {
                                 pill_badge(ui, "PREMIUM MICROSOFT", BLUE_ACCENT);
                                 ui.add_space(6.0);
@@ -3026,8 +3062,9 @@ ui.vertical_centered(|ui| {
                         is_active,
                         0.18,
                     );
+                    let theme_accent = ui.ctx().style().visuals.hyperlink_color;
                     let accent = if acct.is_offline {
-                        EMERALD
+                        theme_accent
                     } else {
                         BLUE_ACCENT
                     };
@@ -3037,7 +3074,7 @@ ui.vertical_centered(|ui| {
                         .rounding(Rounding::same(10.0))
                         .stroke(Stroke::new(
                             1.0_f32 + 0.6_f32 * act_t,
-                            lerp_color(BORDER_SUBTLE, accent, act_t),
+                            lerp_color(ui.ctx().style().visuals.window_stroke.color, accent, act_t),
                         ))
                         .inner_margin(egui::Margin::symmetric(14.0, 12.0))
                         .show(ui, |ui| {
@@ -3064,7 +3101,7 @@ ui.vertical_centered(|ui| {
                                         ui.label(
                                             RichText::new(initial).color(accent).strong().size(16.0),
                                         );
-                                    });
+                                        });
                                 ui.vertical(|ui| {
                                     ui.horizontal(|ui| {
                                         ui.label(RichText::new(&acct.username).strong().size(15.0));
@@ -3073,13 +3110,13 @@ ui.vertical_centered(|ui| {
                                             if acct.is_offline { "OFFLINE" } else { "ONLINE" },
                                             accent,
                                         );
-                                    });
+                                        });
                                     ui.label(
                                         RichText::new(format!("UUID: {}", acct.uuid))
                                             .color(TEXT_MUTED)
                                             .size(11.0),
                                     );
-                                });
+                                    });
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
@@ -3121,10 +3158,13 @@ ui.vertical_centered(|ui| {
         ui.heading(RichText::new("Settings").size(22.0).strong());
         ui.add_space(12.0);
 
-        egui::ScrollArea::vertical().show(ui, |ui| {
+        egui::ScrollArea::vertical()
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .show(ui, |ui| {
             let card_w = (ui.available_width() - 36.0).max(260.0);
 
-            // Card 0: Theme & Appearance
+            // Card 1: Java Runtime (refined)
+            let accent = ui.ctx().style().visuals.hyperlink_color;
             egui::Frame::none()
                 .fill(SURFACE_BG)
                 .rounding(Rounding::same(12.0))
@@ -3133,62 +3173,18 @@ ui.vertical_centered(|ui| {
                 .show(ui, |ui| {
                     ui.set_width(card_w);
                     ui.horizontal(|ui| {
-                        ui.vertical(|ui| {
-                            ui.label(RichText::new("Theme & Appearance").strong().size(16.0));
-                            ui.label(
-                                RichText::new("Choose a built-in theme or custom selection & border color.")
-                                    .color(TEXT_MUTED)
-                                    .size(12.0),
-                            );
-                        });
+                        ui.label(RichText::new("Java Runtime").strong().size(16.0));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if Self::primary_button(ui, "settings_open_theme", "Customize Theme")
-                                .clicked()
-                            {
-                                self.show_theme_modal = true;
-                                self.theme_modal_open_time = ui.ctx().input(|i| i.time);
-                            }
-                        });
-                    });
-                });
-            ui.add_space(12.0);
-
-            // Card 1: Automatic Java Runtime
-            egui::Frame::none()
-                .fill(SURFACE_BG)
-                .rounding(Rounding::same(12.0))
-                .stroke(ui.ctx().style().visuals.window_stroke)
-                .inner_margin(egui::Margin::same(18.0))
-                .show(ui, |ui| {
-                    ui.set_width((ui.available_width() - 36.0).max(260.0));
-                    ui.set_width(card_w);
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new("Automatic Java Runtime")
-                                .strong()
-                                .size(16.0),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.button("Re-Verify Javas").clicked() {
+                            if ui.button("Re-Verify").clicked() {
                                 self.detected_javas = java_mgr::detect_all_javas(&self.storage);
                             }
                         });
                     });
-                    ui.label(
-                        RichText::new("Automatic Java Verification & Installer")
-                            .strong()
-                            .size(16.0),
-                    );
-                    ui.label(
-                        RichText::new("Required Java runtimes (Java 8, 17, 21, or 25) are automatically verified and downloaded on game launch.")
-                            .color(TEXT_MUTED)
-                            .size(12.0),
-                    );
-                    ui.add_space(8.0);
+                    ui.add_space(6.0);
                     if ui
                         .checkbox(
                             &mut self.config.auto_download_java,
-                            "Automatically download & verify required Java for each Minecraft version",
+                            "Automatically download required Java",
                         )
                         .changed()
                     {
@@ -3196,52 +3192,16 @@ ui.vertical_centered(|ui| {
                     }
 
                     if !self.detected_javas.is_empty() {
-                        ui.add_space(10.0);
-                        ui.label(
-                            RichText::new("Detected Runtimes:")
-                                .color(TEXT_MUTED)
-                                .size(12.0),
-                        );
-                        ui.add_space(4.0);
+                        ui.add_space(6.0);
+                        let mut majors: Vec<u32> = self.detected_javas.iter().map(|(_, m)| *m).collect();
+                        majors.sort_unstable();
+                        majors.dedup();
                         ui.horizontal_wrapped(|ui| {
-                            for (_, major) in &self.detected_javas {
-                                pill_badge(ui, &format!("Java {major} Ready"), EMERALD);
+                            for major in majors {
+                                pill_badge(ui, &format!("Java {major} Ready"), accent);
                             }
                         });
                     }
-
-                    ui.add_space(12.0);
-                    ui.label(
-                        RichText::new("Custom Java Path (optional)")
-                            .strong()
-                            .size(13.0),
-                    );
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        if styled_text_input(
-                            ui,
-                            &mut self.config.default_java_path,
-                            "Leave blank for automatic Java",
-                            360.0,
-                        )
-                        .changed()
-                        {
-                            self.storage.save_config(&self.config);
-                        }
-                        if ui.button("Browse...").clicked() {
-                            if let Some(p) = rfd::FileDialog::new()
-                                .add_filter("Java Executable", &["exe"])
-                                .pick_file()
-                            {
-                                self.config.default_java_path = p.to_string_lossy().to_string();
-                                self.storage.save_config(&self.config);
-                            }
-                        }
-                        if !self.config.default_java_path.is_empty() && ui.button("Clear").clicked() {
-                            self.config.default_java_path.clear();
-                            self.storage.save_config(&self.config);
-                        }
-                    });
                 });
 
             ui.add_space(12.0);
@@ -3463,6 +3423,25 @@ ui.vertical_centered(|ui| {
 
     fn render_modals(&mut self, ctx: &egui::Context) {
         let now = ctx.input(|i| i.time);
+        let (accent, _, _, _, border_col, text_on_accent) = self.active_palette();
+
+        if self.show_new_modal
+            || self.editing_instance_idx.is_some()
+            || self.modrinth_install_modal.is_some()
+        {
+            let screen = ctx.screen_rect();
+            egui::Area::new(egui::Id::new("modal_dim_backdrop"))
+                .fixed_pos(screen.min)
+                .order(egui::Order::Middle)
+                .interactable(false)
+                .show(ctx, |ui| {
+                    ui.painter().rect_filled(
+                        screen,
+                        Rounding::ZERO,
+                        Color32::from_rgba_unmultiplied(6, 9, 16, 175),
+                    );
+                });
+        }
 
         if self.show_theme_modal {
             let t = ((now - self.theme_modal_open_time) / 0.15).clamp(0.0, 1.0) as f32;
@@ -3486,12 +3465,11 @@ ui.vertical_centered(|ui| {
                     ui.label(RichText::new("Theme Preset").strong());
                     ui.add_space(4.0);
                     let presets = [
-                        ("obsidian", "Default", Color32::from_rgb(0xe2, 0xe8, 0xf0)),
-                        ("light", "Light", Color32::from_rgb(0xf8, 0xfa, 0xfc)),
                         ("dark", "Dark", Color32::from_rgb(0x1e, 0x29, 0x3b)),
+                        ("light", "Light", Color32::from_rgb(0xf8, 0xfa, 0xfc)),
+                        ("bluish", "Blue", Color32::from_rgb(0x3b, 0x82, 0xf6)),
                         ("gray", "Gray", Color32::from_rgb(0x9c, 0xa3, 0xaf)),
-                        ("bluish", "Bluish", Color32::from_rgb(0x3b, 0x82, 0xf6)),
-                        ("greenish", "Greenish", Color32::from_rgb(0x1b, 0xd9, 0x6a)),
+                        ("greenish", "Green", Color32::from_rgb(0x1b, 0xd9, 0x6a)),
                         ("custom", "Custom", Color32::from_rgb(
                             self.config.custom_theme_rgb[0],
                             self.config.custom_theme_rgb[1],
@@ -3522,14 +3500,14 @@ ui.vertical_centered(|ui| {
                     if self.config.theme_id == "custom" {
                         ui.add_space(10.0);
                         ui.horizontal(|ui| {
-                            ui.label("Selection / Accent Color:");
+                            ui.label("Selection Color:");
                             if ui.color_edit_button_srgb(&mut self.config.custom_theme_rgb).changed() {
                                 changed = true;
                             }
                         });
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
-                            ui.label("UI Background Color:");
+                            ui.label("Background / Filler Color:");
                             if ui.color_edit_button_srgb(&mut self.config.custom_bg_rgb).changed() {
                                 changed = true;
                             }
@@ -3663,13 +3641,6 @@ ui.vertical_centered(|ui| {
                         refresh_new_loader = refresh;
                     }
 
-                    ui.add_space(8.0);
-                    ui.label("Memory Allocation");
-                    ui.add(
-                        egui::Slider::new(&mut self.new_memory_mb, 512..=16384)
-                            .step_by(256.0)
-                            .suffix(" MB"),
-                    );
                     ui.add_space(10.0);
                     render_memory_selector(ui, "new_inst_ram", &mut self.new_memory_mb);
 
@@ -3802,7 +3773,7 @@ ui.vertical_centered(|ui| {
                                     if ui.button("Shader Packs").clicked() {
                                         open_folder_in_explorer(&game_dir.join("shaderpacks"));
                                     }
-                                });
+                                    });
 
                                 ui.add_space(12.0);
                                 if Self::primary_button(ui, "modal_edit_done", "Done").clicked() {
@@ -3811,7 +3782,8 @@ ui.vertical_centered(|ui| {
                             });
                     });
                 if done_clicked
-                    || (resp.as_ref().is_some_and(|r| r.response.clicked_elsewhere())
+                    || (now - self.edit_modal_open_time > 0.1
+                        && resp.as_ref().is_some_and(|r| r.response.clicked_elsewhere())
                         && !ctx.memory(|m| m.any_popup_open()))
                 {
                     open = false;
@@ -3921,7 +3893,7 @@ ui.vertical_centered(|ui| {
                                             ),
                                         );
                                     }
-                                });
+                                    });
                             ui.checkbox(&mut modal.compatible_only, "Compatible only");
                         });
                         if self.instances.is_empty() {
@@ -4021,14 +3993,14 @@ ui.vertical_centered(|ui| {
 
                                             let row_resp = egui::Frame::none()
                                                 .fill(if is_sel {
-                                                    Color32::from_rgba_unmultiplied(0xcb, 0xd5, 0xe1, 24)
+                                                    Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 32)
                                                 } else {
                                                     CARD_BG
                                                 })
                                                 .rounding(Rounding::same(8.0))
                                                 .stroke(Stroke::new(
                                                     1.0_f32,
-                                                    if is_sel { EMERALD } else { BORDER_SUBTLE },
+                                                    if is_sel { accent } else { border_col },
                                                 ))
                                                 .inner_margin(egui::Margin::symmetric(10.0, 8.0))
                                                 .show(ui, |ui| {
@@ -4054,7 +4026,7 @@ ui.vertical_centered(|ui| {
                                                                     .color(TEXT_MUTED),
                                                             );
                                                         }
-                                                    });
+                                                        });
                                                     ui.label(
                                                         RichText::new(format!(
                                                             "MC: {mc_list}   •   Loaders: {loader_list}"
@@ -4062,13 +4034,13 @@ ui.vertical_centered(|ui| {
                                                         .size(11.5)
                                                         .color(TEXT_MUTED),
                                                     );
-                                                });
+                                                    });
                                             if row_resp.response.interact(Sense::click()).clicked() {
                                                 modal.selected_idx = v_idx;
                                             }
                                             ui.add_space(4.0);
                                         }
-                                    });
+                                        });
                             }
                         }
                     }
@@ -4087,10 +4059,10 @@ ui.vertical_centered(|ui| {
                                     can_install,
                                     egui::Button::new(
                                         RichText::new("Install Selected Version")
-                                            .color(EMERALD_TEXT)
+                                            .color(text_on_accent)
                                             .strong(),
                                     )
-                                    .fill(EMERALD)
+                                    .fill(accent)
                                     .rounding(Rounding::same(8.0))
                                     .min_size(Vec2::new(165.0, 32.0)),
                                 )
@@ -4222,8 +4194,8 @@ ui.vertical_centered(|ui| {
                                                 .size(28.0)
                                                 .color(TEXT_PRIMARY),
                                         );
+                                        });
                                     });
-                                });
 
                             ui.add_space(14.0);
                             ui.horizontal(|ui| {
@@ -4436,10 +4408,165 @@ impl eframe::App for MineProApp {
                     NavTab::Discover => self.render_discover_tab(ctx, ui),
                     NavTab::Accounts => self.render_accounts_tab(ui),
                     NavTab::Console => self.render_console_tab(ui),
+                    NavTab::Toolbox => self.render_toolbox_tab(ui),
                     NavTab::Settings => self.render_settings_tab(ui),
                 }
             });
 
         self.render_modals(ctx);
+
+        // Curtain-reveal opening animation when startup finishes
+        let now = ctx.input(|i| i.time);
+        let curtain_start = *self.curtain_open_time.get_or_insert(now);
+        let ct = ((now - curtain_start) / 0.50).clamp(0.0, 1.0) as f32;
+        if ct < 1.0 {
+            ctx.request_repaint();
+            let eased = 1.0 - (1.0 - ct).powi(3);
+            let screen = ctx.screen_rect();
+            let curtain_top = screen.top() + screen.height() * eased;
+            if curtain_top < screen.bottom() {
+                egui::Area::new(egui::Id::new("startup_curtain_reveal"))
+                    .fixed_pos(Pos2::new(screen.left(), curtain_top))
+                    .order(egui::Order::Foreground)
+                    .interactable(false)
+                    .show(ctx, |ui| {
+                        let rect = egui::Rect::from_min_max(
+                            Pos2::new(screen.left(), curtain_top),
+                            screen.max,
+                        );
+                        ui.painter().rect_filled(
+                            rect,
+                            Rounding::ZERO,
+                            Color32::from_rgb(10, 16, 30),
+                        );
+                    });
+            }
+        }
+    }
+}
+
+impl MineProApp {
+    fn save_running_pids(root_dir: &std::path::Path, pids: &HashMap<String, Option<u32>>) {
+        let map: HashMap<String, u32> = pids
+            .iter()
+            .filter_map(|(k, v)| v.map(|pid| (k.clone(), pid)))
+            .collect();
+        if let Ok(json) = serde_json::to_string(&map) {
+            let _ = std::fs::write(root_dir.join("running_pids.json"), json);
+        }
+    }
+
+    fn load_live_running_pids(root_dir: &std::path::Path) -> HashMap<String, Option<u32>> {
+        let mut out = HashMap::new();
+        let path = root_dir.join("running_pids.json");
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            return out;
+        };
+        let Ok(map) = serde_json::from_str::<HashMap<String, u32>>(&raw) else {
+            return out;
+        };
+        for (id, pid) in map {
+            #[cfg(target_os = "windows")]
+            let alive = {
+                use std::os::windows::process::CommandExt;
+                std::process::Command::new("tasklist")
+                    .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+                    .creation_flags(0x08000000)
+                    .output()
+                    .map(|o| {
+                        let s = String::from_utf8_lossy(&o.stdout);
+                        s.contains(&pid.to_string())
+                    })
+                    .unwrap_or(false)
+            };
+            #[cfg(not(target_os = "windows"))]
+            let alive = false;
+            if alive {
+                out.insert(id, Some(pid));
+            }
+        }
+        Self::save_running_pids(root_dir, &out);
+        out
+    }
+    fn render_toolbox_tab(&mut self, ui: &mut egui::Ui) {
+        ui.heading(RichText::new("Toolbox").size(24.0).strong().color(TEXT_PRIMARY));
+        ui.label(
+            RichText::new("In-game calculators and quick references.")
+                .size(13.0)
+                .color(TEXT_MUTED),
+        );
+        ui.add_space(16.0);
+
+        // Coordinate Converter (Overworld <-> Nether 8:1)
+        let card = egui::Frame::none()
+            .fill(CARD_BG)
+            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+            .rounding(Rounding::same(12.0))
+            .inner_margin(egui::Margin::same(16.0));
+
+        card.show(ui, |ui| {
+            ui.label(
+                RichText::new("Coordinate Converter (Overworld ↔ Nether 8:1)")
+                    .size(16.0)
+                    .strong()
+                    .color(TEXT_PRIMARY),
+            );
+            ui.add_space(8.0);
+            let x_id = Id::new("toolbox_coord_x");
+            let z_id = Id::new("toolbox_coord_z");
+            let mut x_str: String = ui.data_mut(|d| d.get_temp(x_id).unwrap_or_else(|| "0".to_owned()));
+            let mut z_str: String = ui.data_mut(|d| d.get_temp(z_id).unwrap_or_else(|| "0".to_owned()));
+
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("X:").color(TEXT_MUTED));
+                ui.add(egui::TextEdit::singleline(&mut x_str).desired_width(90.0));
+                ui.add_space(12.0);
+                ui.label(RichText::new("Z:").color(TEXT_MUTED));
+                ui.add(egui::TextEdit::singleline(&mut z_str).desired_width(90.0));
+            });
+
+            ui.data_mut(|d| {
+                d.insert_temp(x_id, x_str.clone());
+                d.insert_temp(z_id, z_str.clone());
+            });
+
+            let x_val = x_str.trim().parse::<f64>().unwrap_or(0.0);
+            let z_val = z_str.trim().parse::<f64>().unwrap_or(0.0);
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(format!(
+                    "Overworld → Nether:  X {:.1}, Z {:.1}",
+                    x_val / 8.0,
+                    z_val / 8.0
+                ))
+                .color(EMERALD_TEXT),
+            );
+            ui.label(
+                RichText::new(format!(
+                    "Nether → Overworld:  X {:.0}, Z {:.0}",
+                    x_val * 8.0,
+                    z_val * 8.0
+                ))
+                .color(BLUE_ACCENT),
+            );
+        });
+
+        ui.add_space(12.0);
+        for (title, desc) in [
+            (
+                "Enchanting Order",
+                "Combine the most expensive books/items in pairs (tree order) to minimize anvil XP penalty.",
+            ),
+            (
+                "Brewing Guide",
+                "Nether Wart → Awkward Potion base; Redstone extends duration, Glowstone boosts level.",
+            ),
+        ] {
+            card.show(ui, |ui| {
+                ui.label(RichText::new(title).size(15.0).strong().color(TEXT_PRIMARY));
+                ui.label(RichText::new(desc).size(13.0).color(TEXT_MUTED));
+            });
+            ui.add_space(10.0);
+        }
     }
 }

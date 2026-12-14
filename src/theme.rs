@@ -25,6 +25,15 @@ pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(0xf1, 0xf5, 0xf9);
 pub const TEXT_MUTED: Color32 = Color32::from_rgb(0x94, 0xa3, 0xb8);
 pub const DANGER: Color32 = Color32::from_rgb(0xef, 0x44, 0x44);
 
+// Spacing scale & corner radii
+pub const SPACE_XS: f32 = 4.0;
+pub const SPACE_SM: f32 = 8.0;
+pub const SPACE_MD: f32 = 14.0;
+pub const SPACE_LG: f32 = 20.0;
+pub const RADIUS_SM: f32 = 8.0;
+pub const RADIUS_MD: f32 = 12.0;
+pub const RADIUS_LG: f32 = 16.0;
+
 pub fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
     let t = t.clamp(0.0, 1.0);
     let inv = 1.0 - t;
@@ -58,21 +67,16 @@ fn load_system_fonts(ctx: &egui::Context) {
             .or_default()
             .insert(0, "consolas".to_owned());
     }
-    if let Ok(georgia) = fs::read(r"C:\Windows\Fonts\georgiab.ttf") {
-        fonts
-            .font_data
-            .insert("georgia_bold".to_owned(), FontData::from_owned(georgia).into());
-        let display_family = fonts
-            .families
-            .entry(FontFamily::Name("display".into()))
-            .or_default();
-        display_family.push("georgia_bold".to_owned());
-        display_family.push("segoe_ui".to_owned());
-    } else if let Some(prop) = fonts.families.get(&FontFamily::Proportional).cloned() {
-        fonts
-            .families
-            .insert(FontFamily::Name("display".into()), prop);
-    }
+    let dancing = include_bytes!("../assets/DancingScript-Regular.ttf");
+    fonts
+        .font_data
+        .insert("dancing_script".to_owned(), FontData::from_static(dancing).into());
+    let display_family = fonts
+        .families
+        .entry(FontFamily::Name("display".into()))
+        .or_default();
+    display_family.push("dancing_script".to_owned());
+    display_family.push("segoe_ui".to_owned());
     ctx.set_fonts(fonts);
 }
 

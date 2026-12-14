@@ -10,6 +10,7 @@ mod modloaders;
 mod modrinth;
 mod storage;
 mod theme;
+mod ui;
 
 use app::MineProApp;
 use eframe::egui;
@@ -26,6 +27,10 @@ fn load_app_icon() -> Option<egui::IconData> {
 }
 
 fn main() -> eframe::Result {
+    let _single_instance = match std::net::TcpListener::bind("127.0.0.1:47291") {
+        Ok(l) => l,
+        Err(_) => return Ok(()),
+    };
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1100.0, 700.0])
         .with_min_inner_size([1100.0, 700.0])
@@ -43,6 +48,7 @@ fn main() -> eframe::Result {
 
     let options = eframe::NativeOptions {
         viewport,
+        centered: true,
         ..Default::default()
     };
 

@@ -804,7 +804,33 @@ fn run_launch(
         }
     }
 
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        let mut reg_cmd = Command::new("reg");
+        reg_cmd.creation_flags(0x08000000);
+        let _ = reg_cmd
+            .args([
+                "add",
+                r"HKCU\Software\Microsoft\DirectX\UserGpuPreferences",
+                "/v",
+                &java_cmd,
+                "/t",
+                "REG_SZ",
+                "/d",
+                "GpuPreference=2;",
+                "/f",
+            ])
+            .output();
+    }
+
     let mut cmd = Command::new(&java_cmd);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000 | 0x00000080); // CREATE_NO_WINDOW | HIGH_PRIORITY_CLASS
+    }
+    #[cfg(not(target_os = "windows"))]
     apply_no_window(&mut cmd);
     cmd.current_dir(&game_dir);
     cmd.args(&jvm_args);
