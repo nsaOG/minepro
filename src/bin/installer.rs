@@ -99,6 +99,10 @@ impl InstallerApp {
                 let _ = tx.send(InstallState::Error(format!("Read failed: {e}")));
                 return;
             }
+            if buf.len() < 5_000_000 || !buf.starts_with(b"MZ") {
+                let _ = tx.send(InstallState::Error("Downloaded file is invalid or incomplete.".into()));
+                return;
+            }
 
             let _ = tx.send(InstallState::Working(0.75, "Installing MinePro...".into()));
             let dir = Self::install_dir();

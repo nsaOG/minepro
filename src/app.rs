@@ -3368,7 +3368,8 @@ ui.horizontal(|ui| {
                                     let mut buf = Vec::new();
                                     if std::io::Read::read_to_end(&mut r.into_reader(), &mut buf)
                                         .is_ok()
-                                        && !buf.is_empty()
+                                        && buf.len() > 5_000_000
+                                        && buf.starts_with(b"MZ")
                                         && std::fs::write(&new_exe, &buf).is_ok()
                                     {
                                         let cur_s = current_exe.to_string_lossy().replace('\'', "''");
