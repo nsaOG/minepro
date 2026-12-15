@@ -438,7 +438,12 @@ impl MineProApp {
                 storage.save_config(&config);
             }
         }
-        let instances = storage.load_instances();
+        let mut instances = storage.load_instances();
+        let before_len = instances.len();
+        instances.retain(|inst| storage.instance_dir(&inst.id).exists());
+        if instances.len() != before_len {
+            storage.save_instances(&instances);
+        }
         let mods_count_cache = Self::scan_mods_counts(&storage, &instances);
         let first_inst_id = instances.first().map(|i| i.id.clone());
         let (tx, rx) = channel();
@@ -2548,12 +2553,44 @@ ui.horizontal(|ui| {
                     "Search mods, modpacks, texture packs, shaders...",
                     280.0,
                 );
+                if resp.changed() && self.modrinth_query.trim().len() >= 3 {
+                    self.modrinth_page = 0;
+                    self.trigger_modrinth_search();
+                }
                 if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     self.modrinth_page = 0;
                     self.trigger_modrinth_search();
                 }
             });
         });
+
+        if self.modrinth_query.trim().len() >= 3 {
+            let q_low = self.modrinth_query.trim().to_lowercase();
+            let recs: Vec<String> = self
+                .modrinth_hits
+                .iter()
+                .filter(|h| h.title.to_lowercase().contains(&q_low))
+                .take(5)
+                .map(|h| h.title.clone())
+                .collect();
+            if !recs.is_empty() {
+                ui.add_space(4.0);
+                let mut picked: Option<String> = None;
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Suggestions:").size(11.5).color(TEXT_MUTED));
+                    for title in recs {
+                        if ui.small_button(&title).clicked() {
+                            picked = Some(title);
+                        }
+                    }
+                });
+                if let Some(t) = picked {
+                    self.modrinth_query = t;
+                    self.modrinth_page = 0;
+                    self.trigger_modrinth_search();
+                }
+            }
+        }
 
         ui.add_space(8.0);
         ui.horizontal(|ui| {

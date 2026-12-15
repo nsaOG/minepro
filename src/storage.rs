@@ -10,6 +10,13 @@ pub struct Storage {
 
 impl Storage {
     pub fn new() -> Self {
+        #[cfg(target_os = "windows")]
+        let root_dir = std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Users\Public"))
+            .join("MinePro")
+            .join("game");
+        #[cfg(not(target_os = "windows"))]
         let root_dir = if let Some(dirs) = ProjectDirs::from("org", "minepro", "MinePro") {
             dirs.data_dir().to_path_buf()
         } else {

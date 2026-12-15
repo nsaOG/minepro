@@ -47,17 +47,14 @@ impl InstallerApp {
     }
 
     fn install_dir() -> PathBuf {
-        std::env::var_os("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(r"C:\Users\Public"))
-            .join("MinePro")
+        Self::data_dir()
     }
 
     fn data_dir() -> PathBuf {
         std::env::var_os("APPDATA")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from(r"C:\Users\Public"))
-            .join("minepro")
+            .join("MinePro")
     }
 
     fn start_install(tx: Sender<InstallState>) {
