@@ -3383,7 +3383,7 @@ ui.horizontal(|ui| {
                 "Checking cloud manifest...".to_string(),
             ));
             // Replace with your custom domain's manifest URL when your website is live
-            const CLOUD_MANIFEST_URL: &str = "https://minepro.nsaog.in/minepro/manifest.json";
+            const CLOUD_MANIFEST_URL: &str = "https://raw.githubusercontent.com/nsaOG/gitdownload/main/manifest.json";
             if let Ok(resp) = ureq::get(CLOUD_MANIFEST_URL)
                 .timeout(std::time::Duration::from_secs(3))
                 .call()

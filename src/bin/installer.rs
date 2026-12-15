@@ -4,7 +4,7 @@ use eframe::egui::{self, Color32, RichText, Rounding, Stroke, Vec2};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
 
-const MANIFEST_URL: &str = "https://minepro.nsaog.in/minepro/manifest.json";
+const MANIFEST_URL: &str = "https://raw.githubusercontent.com/nsaOG/gitdownload/main/manifest.json";
 
 #[derive(Clone)]
 enum InstallState {
