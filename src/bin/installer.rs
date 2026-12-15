@@ -288,6 +288,17 @@ impl eframe::App for InstallerApp {
     }
 }
 
+fn load_app_icon() -> Option<egui::IconData> {
+    let bytes = include_bytes!("../../assets/minepro.ico");
+    let img = image::load_from_memory(bytes).ok()?.to_rgba8();
+    let (width, height) = img.dimensions();
+    Some(egui::IconData {
+        rgba: img.into_raw(),
+        width,
+        height,
+    })
+}
+
 fn main() -> eframe::Result {
     let is_uninstall = std::env::args().any(|a| a == "--uninstall")
         || std::env::current_exe()
@@ -295,12 +306,17 @@ fn main() -> eframe::Result {
             .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase().contains("uninstall")))
             .unwrap_or(false);
 
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size([440.0, 210.0])
+        .with_resizable(false)
+        .with_decorations(false)
+        .with_title(if is_uninstall { "MinePro Uninstaller" } else { "MinePro Installer" });
+    if let Some(icon) = load_app_icon() {
+        viewport = viewport.with_icon(std::sync::Arc::new(icon));
+    }
+
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([440.0, 210.0])
-            .with_resizable(false)
-            .with_decorations(false)
-            .with_title(if is_uninstall { "MinePro Uninstaller" } else { "MinePro Installer" }),
+        viewport,
         centered: true,
         ..Default::default()
     };

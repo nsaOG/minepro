@@ -1104,7 +1104,7 @@ impl MineProApp {
                         );
                     }
                     ui.label(RichText::new("MinePro").strong().size(14.0).color(TEXT_PRIMARY));
-                    ui.label(RichText::new("v1.1").size(11.0).color(TEXT_MUTED));
+                    ui.label(RichText::new("v1.2").size(11.0).color(TEXT_MUTED));
 
                     if let Some(dl) = &self.active_download {
                         ui.add_space(10.0);
@@ -1225,15 +1225,6 @@ impl MineProApp {
                         }
                         if p_resp.clicked() {
                             self.switch_tab(ctx, NavTab::Accounts);
-                        }
-
-                        if let Some(dl) = &self.active_download {
-                            ui.add_space(6.0);
-                            let pct_badge = match dl.fraction {
-                                Some(f) => format!("{:.0}%", f * 100.0),
-                                None => "...".to_string(),
-                            };
-                            pill_badge(ui, &pct_badge, BLUE_ACCENT);
                         }
                     });
                 });
